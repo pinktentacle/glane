@@ -64,6 +64,7 @@ local onsets = {}           -- every sound heard lately (for the rhythm of the p
 local voices = {}           -- voices[r] = { cand = { sound, ... }, ci, locked }
 for r = 1, 8 do voices[r] = { cand = {}, ci = 1, locked = false } end
 local waves, slot_secs, slot_peak = {}, {}, {}
+local slot_next = {}        -- the peak, as heard, of a sound from the microphone on its way to a slot
 local slot_ver = {}         -- bumped each time a slot gets a new sound
 local meas = {}             -- meas[r] = { key, env, pk }: the voice as last measured
 local measure_due = {}      -- measure_due[r] = { t, key }
@@ -91,6 +92,7 @@ local rng_seed = 1
 -- the ear
 local sync = { buf = {}, i = 0, off = nil }
 local mic_level, heard_t, silent_since = 0, 0, nil
+local ear_level = 0         -- the level as the ear hears it (a quiet microphone lifted with the room)
 local ring_acc, ring_since = 0, nil      -- seconds of listening (the ring only runs then)
 
 local function say(s, dur)
@@ -269,7 +271,7 @@ local function srv_to_lua(t)
   return util.time() - 0.05
 end
 
-local function on_lv(t, level)
+local function on_lv(t, level, lift)
   local o = util.time() - t
   sync.i = sync.i % 40 + 1
   sync.buf[sync.i] = o
@@ -278,6 +280,7 @@ local function on_lv(t, level)
   if sync.off and o < sync.off - 1 then sync.buf = { o }; sync.i = 1; m = o end
   sync.off = m
   mic_level = level or 0
+  ear_level = mic_level * (lift or 1)
 end
 
 local function sensitivity() return params:get("sens") / 100 end
@@ -286,9 +289,13 @@ local function on_hit(a)
   local id, peak = a[1], a[4]
   if not (id and peak) then return end
   if not gleaning() then return end
+  -- the gate is on the sound as the ear heard it: from a quiet microphone,
+  -- lifted with the room (a[11]), so that the gate asks how far it stands
+  -- out of the room rather than how loud the microphone is
   local gate = 0.02 * 10 ^ (-1.5 * sensitivity())
-  if peak < gate then return end
+  if peak * (a[11] or 1) < gate then return end
   local s = Bk.sound(a)
+  s.mic = (a[12] or 0) > 0
   s.t = srv_to_lua(a[3] or 0)
   s.rt = ring_now() - 0.03
   s.wall = util.time()
@@ -339,15 +346,32 @@ local function take(slot, s)
   -- not past what the ring has written since the sound
   local avail = ring_now() - (s.rt or 0) - 0.05
   local dur = util.clamp(math.min(s.dur * 1.25 + 0.04, avail), 0.03, 1)
-  engine.take(slot, s.pos, dur)
+  engine.take(slot, s.pos, dur, s.mic and 1 or 0)
   slot_secs[slot] = dur
-  slot_peak[slot] = s.peak
+  -- a sound from the microphone is raised by the engine as it is copied,
+  -- one take at a time: until /glane/took says to what, the slot keeps
+  -- its sound and its level (the sound's peak as heard would have the
+  -- raised take played that much louder)
+  if s.mic then
+    slot_next[slot] = s.peak
+  else
+    slot_peak[slot], slot_next[slot] = s.peak, nil
+  end
   waves[slot] = nil
 end
 
 local function on_took(a)
   local slot, secs = math.floor(a[1] or -1), a[3]
   if slot < 0 then return end
+  -- the peak of a raised take as it is now in the slot (a[4] the gain it
+  -- was raised by), or as it was heard if the engine could not read it
+  local pk = a[5] or 0
+  if pk > 0 then
+    slot_peak[slot] = pk
+  elseif slot_next[slot] then
+    slot_peak[slot] = slot_next[slot]
+  end
+  slot_next[slot] = nil
   slot_ver[slot] = (slot_ver[slot] or 0) + 1
   if secs and not slot_secs[slot] then slot_secs[slot] = secs end
   engine.scan(slot, slot_secs[slot] or secs or 1)
@@ -372,7 +396,7 @@ local function on_wave(a)
 end
 
 local function osc_in(path, args)
-  if path == "/glane/lv" then on_lv(args[1], args[2])
+  if path == "/glane/lv" then on_lv(args[1], args[2], args[3])
   elseif path == "/glane/hit" then on_hit(args)
   elseif path == "/glane/tail" then on_tail(args)
   elseif path == "/glane/took" then on_took(args)
@@ -440,12 +464,20 @@ local function build(sounds_too)
     for r = 1, 8 do
       if picks[r] then
         voices[r].cand, voices[r].ci = picks[r], 1
-        for k, s in ipairs(picks[r]) do take(slot_of(r, k), s) end
+        if picks[r][1] then take(slot_of(r, 1), picks[r][1]) end
         local p = place[picks[r][1]]
         if p then from[r] = { x = p.x, y = p.y, family = picks[r][1].family } end
         params:set("v" .. r .. "_pitch", 0)
         params:set("v" .. r .. "_len", ROLE_LEN[r] * 1000)
         params:set("v" .. r .. "_shape", params:get("shape"))
+      end
+    end
+    -- the other candidates after every voice's first (sounds from the
+    -- microphone are raised one at a time: the ones played at once are
+    -- ready first)
+    for r = 1, 8 do
+      if picks[r] then
+        for k = 2, #picks[r] do take(slot_of(r, k), picks[r][k]) end
       end
     end
     build_anim = { t0 = util.time(), from = from, sounds = basket.sounds }
@@ -602,6 +634,9 @@ local function save_kit(n)
     for _, k in ipairs(VPARAMS) do v.params[k] = params:get("v" .. r .. "_" .. k) end
     if s then
       v.family, v.peak, v.dur = s.family, s.peak, s.dur
+      -- the slot's own peak, as the file keeps it (a sound from the
+      -- microphone was raised)
+      v.level = slot_peak[cur_slot(r)]
       v.secs = slot_secs[cur_slot(r)]
       engine.keep(cur_slot(r), dir .. "voice" .. r .. ".wav")
     end
@@ -657,7 +692,8 @@ local function load_kit(n)
         voices[r].cand, voices[r].ci = { s }, 1
         local slot = slot_of(r, 1)
         slot_secs[slot] = tonumber(v.secs) or 1
-        slot_peak[slot] = s.peak
+        slot_peak[slot] = tonumber(v.level) or s.peak
+        slot_next[slot] = nil
         waves[slot] = nil
         engine.recall(slot, dir .. "voice" .. r .. ".wav")
       else
@@ -732,7 +768,7 @@ function redraw()
   local d = {
     page = page, msg = msg, bpm = bpm(), playing = playing,
     step = shown_step, bar = shown_bar,
-    listening = gleaning(), level = mic_level, heard_age = now - heard_t,
+    listening = gleaning(), level = ear_level, heard_age = now - heard_t,
     paused = params:get("listening") == 2 and not gleaning(),
     source = style().name, shape = params:get("shape"),
     sounds = basket.sounds, med = median_peak(),

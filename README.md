@@ -74,7 +74,13 @@ sound at 50, 150 and 350 ms, whether it had a pitch, and how many onsets
 followed it. From these the script knows how long a sound lasts, how
 tonal it is, and its family: a *thud* (low), a *knock* (short), a
 *clank*, a *ring* (tonal, it lasts), a *rattle* (high and noisy), a
-*tick* (high and very short).
+*tick* (high and very short). A quiet microphone (a phone's has no gain
+control of its own) is heard as a loud one: what the detectors listen to
+is lifted from the room's own floor, by 30 dB at most, and a sound
+counts only if it stands out of that floor, so the room's noise is not
+taken for one. A sound taken from the microphone is brought to the demo
+kitchen's level as it is copied out of the ring (raised by 40 dB at
+most, never lowered).
 
 **The kit.** Each role has a place in that space (the kick low and
 short, the hats high, the percussions tonal); each voice takes the
@@ -115,7 +121,11 @@ is a thud (centroid 130 Hz), a lid and a glass ring (1.3 and 3.6 kHz,
 tonal, 0.15 s), keys tick (7 to 8 kHz), a knife, a drip and a cup knock
 (0.8 to 2.6 kHz, under 50 ms). The voices next door and the chair are
 all left out. The demo's sounds are synthetic: **your room is the real
-test**.
+test**. With a synthetic microphone (taps at -45 dBFS in a -65 dBFS
+room): 26 sounds heard of 26 (20 without the lift), at -55 dBFS 25 (12
+without), a room of knocks and voices at -50 dBFS 16 of 16 (11 without),
+the room alone none, at -20 dBFS in a -45 dBFS room 27 (28 without); a
+sound taken from it raised 40 dB, to -9 dBFS.
 
 **Level and load** (norns-js, playing): RMS 0.07 to 0.13 depending on
 the rhythm, peaks 0.74 to 0.94. The engine at 10 % CPU on average, 17 %

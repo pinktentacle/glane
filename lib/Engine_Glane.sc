@@ -10,11 +10,15 @@
 // stands out of silence). At 360 ms it sends what is left of it at 50, 150
 // and 350 ms, whether it had a pitch, and how many onsets followed it in
 // that time (a voice, a jingle, a chair dragged: many; the script keeps
-// those out).
+// those out). A quiet microphone is heard as a studio one would be: what
+// the detectors listen to is lifted with the room's floor, and a sound
+// from it counts only if it stands out of that floor (see the ear).
 //
 // THE KIT. When the script picks a sound, `take` looks for its attack in
 // the ring (the onset is found a little late), and copies a second from
-// there into one of 32 slots (8 voices, 4 candidates each). Each voice
+// there into one of 32 slots (8 voices, 4 candidates each). A sound heard
+// from the microphone is brought on the way to the level of the demo
+// kitchen's (-8 dBFS at its peak, by 40 dB at most, never down). Each voice
 // plays its slot, transformed for its role as far as `amt` says: at 0 the
 // sound as it was, cut; at 1 the role fully held --
 //   0 kick      pitched down, low-passed, shortened, under a falling sine
@@ -29,7 +33,9 @@
 //
 //   voice(v, slot, rate, len, amt, gain, pan, send, f)   how voice v plays
 //   hit(v, vel), measure(v)  (how loud it comes out: /glane/level)
-//   take(slot, pos, dur)     a sound from the ring (pos: its frame there)
+//   take(slot, pos, dur, raise)   a sound from the ring (pos: its frame
+//                            there; raise 1: heard from the microphone,
+//                            to be brought to the demo's level)
 //   keep(slot, path), recall(slot, path)   a slot to and from a file
 //                            (/glane/took when it is there)
 //   scan(slot, secs)         the outline of its first secs, 48 peaks (/glane/wave)
@@ -39,17 +45,26 @@
 //   demo_level(x), fx(name, x), space(x), level(x)
 //
 //   to the script (OSC, port 10111):
-//   /glane/hit id pos t peak low mid high centroid flatness before
+//   /glane/hit id pos t peak low mid high centroid flatness before lift mic
+//                            (the levels as they came in; lift: what the
+//                            detectors' input was lifted by; mic: 1 if
+//                            heard from the microphone)
 //   /glane/tail id left50 left150 left350 pitched freq others
-//   /glane/lv t level
-//   /glane/took slot attack_offset seconds
+//   /glane/lv t level lift
+//   /glane/took slot attack_offset seconds gain peak   (gain: what a take
+//                            from the microphone was raised by; peak: its
+//                            peak in the slot now, 0 if not read)
 //   /glane/wave slot index peak
 //   /glane/level v peak envelope
 
 Engine_Glane : CroneEngine {
 	classvar <nVoices = 8, <nSlots = 32, <ringSecs = 120;
+	// the peak a take from the microphone is brought to (about where the
+	// demo kitchen's sounds peak), and by how much at most
+	classvar <takeLevel = 0.4, <maxLift = 100;
 	var ring, slots, ringFrames, slotFrames, sr, demoBus, bus, sendBus, grpE, grpD, grpV, ear, master, lua, osc,
-		vSlot, vRate, vLen, vAmt, vGain, vPan, vSend, vF, openNode, openUntil = 0, demoLevel = 0.6;
+		vSlot, vRate, vLen, vAmt, vGain, vPan, vSend, vF, openNode, openUntil = 0, demoLevel = 0.6,
+		slotGen, raiseNext = 0, raiseDone = 0;
 
 	*new { arg context, doneCallback;
 		^super.new(context, doneCallback);
@@ -83,18 +98,39 @@ Engine_Glane : CroneEngine {
 		^[
 			// ------------------------------------------------------------ the ear
 			SynthDef(\glane_ear, {
-				var mic = SoundIn.ar(0) * \micgain.kr(1).lag(0.1) * \mic.kr(0).lag(0.05);
+				var fromMic = \mic.kr(0);
+				var mic = SoundIn.ar(0) * \micgain.kr(1).lag(0.1) * fromMic.lag(0.05);
 				var in = mic + In.ar(\demo.ir(0));
 				var run = \run.kr(1);
 				var ph = Phasor.ar(0, run, 0, BufFrames.ir(\ring.ir(0)));
-				var chain = FFT(LocalBuf(512), in, 0.5, 1);
 				// (Amplitude.kr on an audio input runs its times 64 times too fast: the
 				// tails read single samples)
 				var low = A2K.kr(Amplitude.ar(LPF.ar(LPF.ar(in, 200), 200), 0.001, 0.03));
 				var mid = A2K.kr(Amplitude.ar(BPF.ar(in, 1500, 1.2), 0.001, 0.03));
 				var high = A2K.kr(Amplitude.ar(HPF.ar(HPF.ar(in, 5000), 5000), 0.001, 0.03));
 				var tot = A2K.kr(Amplitude.ar(in, 0.001, 0.03));
-				var lowOn = low > ((LagUD.kr(low, 0.06, 0.12) * 2.2) + 0.012);
+				// THE EAR HEARS A QUIET ROOM. A phone's microphone, with no
+				// gain control of its own, often brings taps and knocks at -45
+				// to -55 dBFS: under the detectors' fixed floors (the onsets',
+				// the lows' rise, the pitch's), many were never heard. The
+				// room's floor is the level's low (it falls at once and rises
+				// slowly); what the detectors listen to is lifted until that
+				// floor is at -48 dBFS, by 30 dB at most. A sound then counts
+				// only if it stands out of that floor, by about 6 dB at the
+				// default sensitivity (4 to 11 dB): lifted, the room's own
+				// noise would be heard as sounds. The ring, and the levels
+				// sent to the script, are not lifted. Only the microphone is
+				// lifted: with the demo kitchen the ear is exactly as it was.
+				// While the microphone is off its floor rises back towards
+				// full scale, so that the ear reopens cautious (nothing
+				// lifted, nothing of the room taken for a sound) and settles
+				// in a fraction of a second.
+				var quiet = LagUD.kr(Select.kr(fromMic, [1, tot]), 6, 0.15).max(1e-6);
+				var lift = Lag.kr(Select.kr(fromMic, [1, (0.004 / quiet).clip(1, 31.6)]), fromMic * 0.5);
+				var heard = in * lift;
+				var chain = FFT(LocalBuf(512), heard, 0.5, 1);
+				var lowL = low * lift;
+				var lowOn = lowL > ((LagUD.kr(lowL, 0.06, 0.12) * 2.2) + 0.012);
 				var onset = Trig1.kr(((Onsets.kr(chain, \thresh.kr(0.3), \rcomplex, 0.8, 0.05, 8, 11) + lowOn) > 0) * run, 0.05);
 				var lw = DelayN.kr(tot, 0.02, 512 / SampleRate.ir);
 				var w = Lag.kr(lw, 0.012).max(1e-6);
@@ -107,23 +143,35 @@ Engine_Glane : CroneEngine {
 				var before = Latch.kr(DelayN.kr(LagUD.kr(tot, 0.002, 0.05), 0.06, 0.05), onset);
 				var d1 = TDelay.kr(onset, 0.03);
 				var pt = Peak.kr(tot, onset), pl = Peak.kr(low, onset), pm = Peak.kr(mid, onset), phh = Peak.kr(high, onset);
-				var pitch = Pitch.kr(in, 220, 60, 2000, 100, 16, 1, 0.02, 0.5);
+				// a sound stands out of the room if its peak over its first 30
+				// ms is over the floor before it (from the microphone; anything
+				// else always does)
+				var stands = (pt > (Latch.kr(quiet, onset) * (\thresh.kr(0.3) * 6).clip(1.6, 3.6))).max(1 - fromMic);
+				var hit = d1 * stands;
+				var faint = PulseCount.kr(d1 * (1 - stands));
+				var pitch = Pitch.kr(heard, 220, 60, 2000, 100, 16, 1, 0.02, 0.5);
 				var hasf = Lag.kr(pitch[1], 0.12);
 				// a tail is followed for 360 ms from an onset that is not inside
 				// another's: the onsets in its window are counted (a jingle, a
-				// chair dragged, a voice: many)
-				var win = Trig1.kr(onset, 0.36);
+				// chair dragged, a voice: many). From the microphone only a
+				// sound that stands out of the room opens one, 30 ms after its
+				// onset when that is known (its levels still read 50, 150 and
+				// 350 ms after the onset), and the onsets that did not stand
+				// out are not counted: the room's own noise would keep a sound
+				// from its tail, or make it a crowd.
+				var win = Trig1.kr(Select.kr(fromMic, [onset, hit]), 0.36);
 				var start = (win - Delay1.kr(win)) > 0;
-				var idT = Latch.kr(id, start);
-				var ptT = Latch.kr(pt, TDelay.kr(start, 0.03)).max(1e-6);
-				var e50 = TDelay.kr(start, 0.05), e150 = TDelay.kr(start, 0.15), e350 = TDelay.kr(start, 0.35);
-				var e360 = TDelay.kr(start, 0.36);
+				var lead = 0.03 * fromMic;
+				var idT = Latch.kr(id, start), faintT = Latch.kr(faint, start);
+				var ptT = Latch.kr(pt, TDelay.kr(start, 0.03 - lead)).max(1e-6);
+				var e50 = TDelay.kr(start, 0.05 - lead), e150 = TDelay.kr(start, 0.15 - lead), e350 = TDelay.kr(start, 0.35 - lead);
+				var e360 = TDelay.kr(start, 0.36 - lead);
 				BufWr.ar(in, \ring.ir(0), ph);
-				SendReply.kr(d1, '/glane/hit', [id, pos, t0, pt, pl, pm, phh, cen, flat, before]);
+				SendReply.kr(hit, '/glane/hit', [id, pos, t0, pt, pl, pm, phh, cen, flat, before, lift, fromMic]);
 				SendReply.kr(e360, '/glane/tail', [idT,
 					Latch.kr(tot, e50) / ptT, Latch.kr(tot, e150) / ptT, Latch.kr(tot, e350) / ptT,
-					Latch.kr(hasf, e150), Latch.kr(pitch[0], e150), id - idT]);
-				SendReply.kr(Impulse.kr(15), '/glane/lv', [now, A2K.kr(Amplitude.ar(in, 0.003, 0.12))]);
+					Latch.kr(hasf, e150), Latch.kr(pitch[0], e150), (id - idT) - (faint - faintT)]);
+				SendReply.kr(Impulse.kr(15), '/glane/lv', [now, A2K.kr(Amplitude.ar(in, 0.003, 0.12)), lift]);
 			}),
 
 			// the outline of a slot's first secs: read in an eighth of a
@@ -135,6 +183,19 @@ Engine_Glane : CroneEngine {
 				var pk = Peak.kr(sig.abs, Delay1.kr(tick));
 				SendReply.kr(tick, '/glane/wave', [\slot.ir(0), PulseCount.kr(tick), pk]);
 				Line.kr(0, 0, dur + 0.03, doneAction: 2);
+			}),
+
+			// the peak of a take, read in the ring before it is copied out:
+			// every frame, 64 at a time (a second of sound in 16 ms; past
+			// the ring's end, from its start)
+			SynthDef(\glane_peak, {
+				var b = \buf.ir(0), from = \from.ir(0), steps = (\n.ir(64).max(1) / 64).ceil;
+				var dur = steps / SampleRate.ir;
+				var i = Line.ar(0, steps, dur).floor.min(steps - 1) * 64;
+				var m = Array.fill(64, { arg j; BufRd.ar(1, b, i + (from + j), 1, 1).abs }).reduce(\max);
+				var done = TDelay.kr(Impulse.kr(0), dur + 0.005);
+				SendReply.kr(done, '/glane/peak', [\id.ir(0), A2K.kr(Peak.ar(m))]);
+				FreeSelf.kr(TDelay.kr(done, 0.01));
 			}),
 
 			// ------------------------------------------------------- the voices
@@ -211,7 +272,7 @@ Engine_Glane : CroneEngine {
 			// ------------------------------------------------- the demo kitchen
 			// each sound to the ear's input, and to the room as loud as asked
 			SynthDef(\glane_d_door, {
-				var v = \vel.ir(0.8), k = 1 + (0.15 * \var.ir(0));
+				var v = \vel.ir(0.8), k = 1 + (0.15 * \vary.ir(0));
 				var f = 68 * k * EnvGen.kr(Env([1.6, 1], [0.04], -3));
 				var body = SinOsc.ar(f) * EnvGen.ar(Env.perc(0.002, 0.22, 1, -4));
 				var knock = LPF.ar(WhiteNoise.ar, 420) * EnvGen.ar(Env.perc(0.001, 0.025)) * 0.9;
@@ -220,7 +281,7 @@ Engine_Glane : CroneEngine {
 				Line.kr(0, 0, 0.4, doneAction: 2);
 			}),
 			SynthDef(\glane_d_lid, {
-				var v = \vel.ir(0.8), k = 1 + (0.08 * \var.ir(0));
+				var v = \vel.ir(0.8), k = 1 + (0.08 * \vary.ir(0));
 				var exc = WhiteNoise.ar * EnvGen.ar(Env.perc(0.0005, 0.004));
 				var sig = Klank.ar(`[[523, 1187, 1752, 2643, 3381, 4420] * k, [1, 0.7, 0.55, 0.4, 0.3, 0.2], [0.9, 0.6, 0.5, 0.35, 0.25, 0.18]], exc);
 				demoOut.(sig * v * 0.06);
@@ -236,28 +297,28 @@ Engine_Glane : CroneEngine {
 				Line.kr(0, 0, 0.35, doneAction: 2);
 			}),
 			SynthDef(\glane_d_glass, {
-				var v = \vel.ir(0.8), f = 2350 * (1 + (0.1 * \var.ir(0)));
+				var v = \vel.ir(0.8), f = 2350 * (1 + (0.1 * \vary.ir(0)));
 				var exc = Impulse.ar(0) + (HPF.ar(WhiteNoise.ar, 3000) * EnvGen.ar(Env.perc(0.0003, 0.002)) * 0.3);
 				var sig = Ringz.ar(exc, [f, f * 2.71, f * 5.1], [0.5, 0.25, 0.12]) * [0.25, 0.12, 0.05];
 				demoOut.(sig.sum * v * 0.5);
 				Line.kr(0, 0, 0.7, doneAction: 2);
 			}),
 			SynthDef(\glane_d_chop, {
-				var v = \vel.ir(0.8), k = 1 + (0.1 * \var.ir(0));
+				var v = \vel.ir(0.8), k = 1 + (0.1 * \vary.ir(0));
 				var knock = BPF.ar(WhiteNoise.ar, 900 * k, 0.6) * EnvGen.ar(Env.perc(0.0005, 0.03)) * 1.6;
 				var board = Ringz.ar(Impulse.ar(0), 340 * k, 0.05) * 0.25;
 				demoOut.((knock + board) * v * 0.5);
 				Line.kr(0, 0, 0.2, doneAction: 2);
 			}),
 			SynthDef(\glane_d_drip, {
-				var v = \vel.ir(0.8), k = 1 + (0.15 * \var.ir(0));
+				var v = \vel.ir(0.8), k = 1 + (0.15 * \vary.ir(0));
 				var f = 950 * k * EnvGen.kr(Env([1, 1.7], [0.025], 2));
 				var sig = SinOsc.ar(f) * EnvGen.ar(Env.perc(0.001, 0.06, 1, -3));
 				demoOut.(sig * v * 0.35);
 				Line.kr(0, 0, 0.15, doneAction: 2);
 			}),
 			SynthDef(\glane_d_cup, {
-				var v = \vel.ir(0.8), k = 1 + (0.1 * \var.ir(0));
+				var v = \vel.ir(0.8), k = 1 + (0.1 * \vary.ir(0));
 				var knock = LPF.ar(WhiteNoise.ar, 2400) * EnvGen.ar(Env.perc(0.0005, 0.012)) * 0.8;
 				var ring = Ringz.ar(Impulse.ar(0), [620, 1540] * k, [0.09, 0.05]).sum * 0.12;
 				demoOut.((knock + ring) * v * 0.5);
@@ -273,7 +334,7 @@ Engine_Glane : CroneEngine {
 			}),
 			// voices in the next room: a pitched buzz through moving vowels
 			SynthDef(\glane_d_voice, {
-				var v = \vel.ir(0.8), f0 = 135 * (1 + (0.25 * \var.ir(0)));
+				var v = \vel.ir(0.8), f0 = 135 * (1 + (0.25 * \vary.ir(0)));
 				var syl = LFPulse.kr(5.3, 0, 0.6).lag(0.03);
 				var pitch = f0 * (1 + (LFNoise1.kr(3) * 0.08));
 				var src = Blip.ar(pitch, 30);
@@ -323,6 +384,7 @@ Engine_Glane : CroneEngine {
 		slotFrames = sr.asInteger;
 		ring = Buffer.alloc(s, ringFrames, 1);
 		slots = Array.fill(nSlots, { Buffer.alloc(s, slotFrames, 1) });
+		slotGen = Array.fill(nSlots, 0);
 		s.sync;
 		bus = Bus.audio(s, 2);
 		sendBus = Bus.audio(s, 2);
@@ -392,28 +454,58 @@ Engine_Glane : CroneEngine {
 		});
 
 		// a sound from the ring into a slot: its attack found in the 30 ms
-		// before the onset (the detector hears it a little late)
-		this.addCommand("take", "iff", { arg msg;
+		// before the onset (the detector hears it a little late).
+		// A sound heard from the microphone (raise 1) is brought to the demo
+		// kitchen's level as it is copied: to takeLevel at its peak, by
+		// maxLift at most, never down. A phone's microphone gives takes far
+		// under the demo's, and a voice's gain only makes up 12 dB: a quiet
+		// take stayed quiet. Its peak is read in the ring first, one take at
+		// a time (a build takes up to 32 sounds at once, and each reading
+		// reads its whole take on the server), then the slot is written and
+		// scaled at once: a voice playing it hears it change once, already
+		// raised. A newer take for the same slot makes a waiting one moot.
+		this.addCommand("take", "iffi", { arg msg;
 			var slot = msg[1].asInteger.clip(0, nSlots - 1), pos = msg[2].asInteger, dur = msg[3].clip(0.02, 1);
+			var raise = msg[4].asInteger > 0;
 			var back = (0.03 * sr).asInteger, look = (0.042 * sr).asInteger;
 			var from = (pos - back).wrap(0, ringFrames);
+			var gen = 0;
 			// the copy is done by the server in its own time: the script
 			// hears /glane/took once it is
 			var copy = { arg attack;
+				var turn = 0;
+				if (raise) { turn = raiseNext; raiseNext = raiseNext + 1 };
 				Routine.run({
 					var n = (dur * sr).asInteger.min(slotFrames), a = attack.wrap(0, ringFrames), first;
-					slots[slot].fill(0, slotFrames, 0);
-					if (a + n <= ringFrames) {
-						ring.copyData(slots[slot], 0, a, n);
-					} {
-						first = ringFrames - a;
-						ring.copyData(slots[slot], 0, a, first);
-						ring.copyData(slots[slot], first, 0, n - first);
+					var g = 1, peak = 0, t0 = Main.elapsedTime, moot = false;
+					if (raise) {
+						while { (raiseDone < turn) and: { Main.elapsedTime - t0 < 8 } } { 0.01.wait };
+						moot = gen != slotGen[slot];
+						if (moot.not) { peak = this.peakOf(ring, a, n) ? 0 };
+						raiseDone = raiseDone.max(turn + 1);
+						if (peak > 1e-6) {
+							g = (takeLevel / peak).clip(1, maxLift);
+							if (g <= 1.06) { g = 1 };
+						};
+						moot = gen != slotGen[slot];
 					};
-					context.server.sync;
-					lua.sendMsg('/glane/took', slot, (attack - pos) / sr, n / sr);
+					if (moot.not) {
+						slots[slot].fill(0, slotFrames, 0);
+						if (a + n <= ringFrames) {
+							ring.copyData(slots[slot], 0, a, n);
+						} {
+							first = ringFrames - a;
+							ring.copyData(slots[slot], 0, a, first);
+							ring.copyData(slots[slot], first, 0, n - first);
+						};
+						if (g > 1) { slots[slot].normalize(peak * g) };
+						context.server.sync;
+						lua.sendMsg('/glane/took', slot, (attack - pos) / sr, n / sr, g, peak * g);
+					};
 				}, clock: SystemClock);
 			};
+			slotGen[slot] = slotGen[slot] + 1;
+			gen = slotGen[slot];
 			if (from + look <= ringFrames) {
 				ring.getn(from, look, { arg vals;
 					var m = 0, i = 0;
@@ -432,11 +524,13 @@ Engine_Glane : CroneEngine {
 		});
 		this.addCommand("recall", "is", { arg msg;
 			var slot = msg[1].asInteger.clip(0, nSlots - 1), path = msg[2].asString;
+			// (a take still waiting for this slot is moot)
+			slotGen[slot] = slotGen[slot] + 1;
 			Routine.run({
 				slots[slot].fill(0, slotFrames, 0);
 				slots[slot].read(path, 0, slotFrames, 0);
 				context.server.sync;
-				lua.sendMsg('/glane/took', slot, 0, slotFrames / sr);
+				lua.sendMsg('/glane/took', slot, 0, slotFrames / sr, 1, 0);
 			}, clock: SystemClock);
 		});
 		this.addCommand("scan", "if", { arg msg;
@@ -453,7 +547,7 @@ Engine_Glane : CroneEngine {
 			var k = msg[1].asInteger.clip(1, 9), vel = msg[2].clip(0, 1.5), var_ = msg[3].clip(-1, 1);
 			var def = [\glane_d_door, \glane_d_lid, \glane_d_keys, \glane_d_glass, \glane_d_chop,
 				\glane_d_drip, \glane_d_cup, \glane_d_chair, \glane_d_voice][k - 1];
-			Synth.tail(grpD, def, [\out, demoBus, \room, bus, \hear, demoLevel, \vel, vel, \var, var_]);
+			Synth.tail(grpD, def, [\out, demoBus, \room, bus, \hear, demoLevel, \vel, vel, \vary, var_]);
 		});
 		this.addCommand("demo_level", "f", { arg msg; demoLevel = msg[1].clip(0, 2) });
 
@@ -465,6 +559,18 @@ Engine_Glane : CroneEngine {
 		});
 		this.addCommand("space", "f", { arg msg; master.set(\space, msg[1].clip(0, 1)) });
 		this.addCommand("level", "f", { arg msg; master.set(\level, msg[1].clip(0, 2)) });
+	}
+
+	// the peak of n frames of buf from frame from (past its end, from its
+	// start), read on the server. Called from a Routine; answers it, or nil
+	// if no answer came.
+	peakOf { arg buf, from, n;
+		var id = UniqueID.next, peak, t0 = Main.elapsedTime, f;
+		f = OSCFunc({ arg msg; if (msg[3].asInteger == id) { peak = msg[4] } }, '/glane/peak');
+		Synth.tail(grpV, \glane_peak, [\buf, buf, \from, from, \n, n, \id, id]);
+		while { peak.isNil and: { Main.elapsedTime - t0 < 3 } } { 0.01.wait };
+		f.free;
+		^peak
 	}
 
 	free {
