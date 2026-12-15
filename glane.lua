@@ -22,6 +22,7 @@
 --
 -- grid: 8 voices, 16 steps;
 --   hold a step: its chance
+--   (64 and 256: see README)
 
 engine.name = "Glane"
 
@@ -40,6 +41,11 @@ local function skip_splash()
 end
 
 local g = grid.connect()
+-- the grid's keys across and down: 8 x 8, 16 x 8 or 16 x 16
+local function grid_size()
+  local c, r = g.cols or 0, g.rows or 0
+  return c > 0 and math.min(c, 16) or 16, r > 0 and math.min(r, 16) or 8
+end
 local m_out
 
 local DATA = _path.data .. "glane/"
@@ -809,36 +815,47 @@ function redraw()
 end
 
 -- ------------------------------------------------------------------------
--- the grid
+-- the grid: a row a voice, a column a step. On 64 keys, eight steps: those
+-- of the cursor; K1 held, a key of the left half shows 1 to 8, one of the
+-- right half 9 to 16. On 256, the pattern shown and, under it, the next.
 
 local held = {}
+
+-- the pattern, the voice and the step of a key
+local function grid_cell(x, y)
+  if grid_size() < 16 and cursor.s > 8 then x = x + 8 end
+  if y > 8 then return pat_i % 4 + 1, y - 8, x end
+  return pat_i, y, x
+end
 
 local function grid_redraw()
   if not g then return end
   g:all(0)
   local now = util.time()
+  local cols, rows = grid_size()
   if splashing() then
     -- the opening: grains rising from the bottom row, then the steps run
     local t = now - splash_t0
-    for x = 1, 16 do
-      local a = t - 0.35 - x * 0.07
+    for x = 1, cols do
+      local a = t - 0.35 - ((x - 0.5) * 16 / cols + 0.5) * 0.07
       if a > 0 and a < 0.5 then
-        local y = math.floor(8 - a * 16 + 0.5)
-        if y >= 1 and y <= 8 then g:led(x, y, 10) end
+        local y = math.floor(rows - a * 2 * rows + 0.5)
+        if y >= 1 and y <= rows then g:led(x, y, 10) end
       end
     end
     if t > 1.75 then
-      local k = math.floor((t - 1.75) / 0.055) % 16 + 1
-      for y = 1, 8 do g:led(k, y, 4) end
+      local k = math.floor((t - 1.75) / 0.055 * cols / 16) % cols + 1
+      for y = 1, rows do g:led(k, y, 4) end
     end
     g:refresh()
     return
   end
-  local p = pats[pat_i]
-  local step = (playing and shown_pi == pat_i) and shown_step or nil
   local blink = (math.floor(now * 4) % 2) == 0
-  for v = 1, 8 do
-    for s = 1, 16 do
+  for y = 1, rows do
+    for x = 1, cols do
+      local pi, v, s = grid_cell(x, y)
+      local p = pats[pi]
+      local step = (playing and shown_pi == pi) and shown_step or nil
       local val = p.pat[v][s]
       local l = 0
       if val > 0 then
@@ -850,22 +867,24 @@ local function grid_redraw()
         l = math.max(l, 3)
         if val > 0 and lit[v] and now - lit[v] < 0.1 then l = 15 end
       end
-      if l > 0 then g:led(s, v, l) end
+      -- K1 held: which half is shown
+      if cols < 16 and k1 and (x > 4) == (cursor.s > 8) then l = math.max(l, 2) end
+      if l > 0 then g:led(x, y, l) end
     end
   end
   g:refresh()
 end
 
-local function cycle_step(v, s)
-  local p = pats[pat_i]
+local function cycle_step(v, s, pi)
+  local p = pats[pi or pat_i]
   local val = p.pat[v][s]
   p.pat[v][s] = (val == 0) and 2 or ((val == 2) and 3 or 0)
   if p.pat[v][s] == 0 then p.chance[v][s] = 1 end
   if p.pat[v][s] > 0 and not playing then hit_now(v, R.VEL[p.pat[v][s]]) end
 end
 
-local function cycle_chance(v, s)
-  local p = pats[pat_i]
+local function cycle_chance(v, s, pi)
+  local p = pats[pi or pat_i]
   if p.pat[v][s] == 0 then p.pat[v][s] = 2 end
   local c = p.chance[v][s] or 1
   p.chance[v][s] = (c >= 1) and 0.5 or ((c >= 0.5) and 0.25 or 1)
@@ -875,21 +894,27 @@ end
 local function grid_key(x, y, z)
   if z == 1 and skip_splash() then return end
   if z == 1 then woke = true end
+  if z == 1 and k1 and grid_size() < 16 then
+    cursor.s = (cursor.s - 1) % 8 + (x > 4 and 9 or 1)
+    return
+  end
   local key = x .. "," .. y
   if z == 1 then
-    held[key] = util.time()
+    local pi, v, s = grid_cell(x, y)
+    held[key] = { pi = pi, v = v, s = s }
     clock.run(function()
       clock.sleep(HOLD)
       if held[key] then
         held[key] = nil
-        cycle_chance(y, x)
+        cycle_chance(v, s, pi)
       end
     end)
   else
-    if held[key] then
+    local h = held[key]
+    if h then
       held[key] = nil
-      cycle_step(y, x)
-      cursor.v, cursor.s = y, x
+      cycle_step(h.v, h.s, h.pi)
+      cursor.v, cursor.s = h.v, h.s
     end
   end
 end

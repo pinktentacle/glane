@@ -53,7 +53,10 @@ its sound and its steps.
 
 **The grid**: eight rows, one per voice, sixteen steps. A press cycles
 a step (off, on, accent); hold one to give it a chance (always, half the
-time, a quarter). The playhead runs along it.
+time, a quarter). The playhead runs along it. A grid of 64 shows eight
+steps, those of the cursor: hold K1 and press its left half for steps 1 to
+8, its right half for 9 to 16. A grid of 256 shows two patterns, the one on
+the screen and, under it, the next.
 
 **Make some noise.** Clean, short sounds out of silence are the ones
 kept: tap a glass, drop a spoon, knock on the table, shut a drawer.
