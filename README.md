@@ -1,5 +1,7 @@
 # glane
 
+![the opening: the title gleaned grain by grain, then a drum machine's steps run under it](screenshots/opening.png)
+
 A drum machine made of the sounds around you. glane listens all the
 time and gleans the clean sounds of the room: a door, a cup set down, a
 lid, keys, a knife on a board. They fall into a basket, sorted by what
@@ -9,13 +11,6 @@ basket, shapes each one for its role, writes a rhythm (the rhythm of the
 place, or a style) and plays it. Then it is yours to change: every step,
 every voice, another sound from the basket. No microphone at hand? The
 demo kitchen next door makes the noise for you.
-
-![the opening: the title gleaned grain by grain, then a drum machine's steps run under it](screenshots/opening.png)
-![the basket: each sound falls in and lies with its family (thuds, knocks, rings, ticks)](screenshots/gleaning.png)
-![K3: the chosen sounds leave the basket for their rows](screenshots/building.png)
-![the pattern: eight voices, sixteen steps; outlined, the notes a fill adds](screenshots/pattern.png)
-![a voice: its sound's outline, what it was and when it was heard, and how it plays](screenshots/voice.png)
-![playing: the sounds of the kit jump in the basket as they play](screenshots/playing.png)
 
 ## Install
 
@@ -41,15 +36,35 @@ into its role), K1 + E2 the rhythm (the place, house, hip-hop,
 breakbeat, afro, bossa, techno), K1 + E3 swing, K1 + K3 a new rhythm
 with the same sounds.
 
+On the basket page, the name of the rhythm and the tempo are at the top, then how many sounds the basket holds and the *shape*. Each sound falls into the basket and lies with its family, in piles: thuds, knocks, rings, ticks.
+
+![the basket: each sound falls in and lies with its family (thuds, knocks, rings, ticks)](screenshots/gleaning.png)
+
+K3 builds the kit: the chosen sounds leave the basket and go to their rows.
+
+![K3: the chosen sounds leave the basket for their rows](screenshots/building.png)
+
+While it plays, a row of sixteen small dashes runs along the rim of the basket, the bright one is the step playing, and the sounds of the kit jump in the basket as their voices play.
+
+![playing: the sounds of the kit jump in the basket as they play](screenshots/playing.png)
+
 **The pattern** — E2 a voice, E3 a step, K3 the step (off, on, accent),
 K1 + K3 copy the pattern to the next one (A to B...), K1 + E2 the
 pattern to edit and play, K1 + E3 the chain (A, A B, A B C, A B C D: one
 bar each).
 
+On the pattern page, the letters at the top left are the patterns, the one you edit in white; the rows are the eight voices (kik, snr, clp, hat, opn, pc1, pc2, odd) and the columns the sixteen steps. A bright square is an accent, a dimmer one a note, and an outlined square a note that the fill adds, or one that plays only now and then. The darker column is the step playing.
+
+![the pattern: eight voices, sixteen steps; outlined, the notes a fill adds](screenshots/pattern.png)
+
 **A voice** — E2 a field, E3 its value: the voice itself, pitch, length,
 echo, shape, level, pan. K3 another sound from the basket (each voice
 keeps four candidates), K1 + K3 lock the voice: K3 on the basket keeps
 its sound and its steps.
+
+On the voice page, the name of the voice is large at the top left, and the four squares at the top right are its four candidate sounds, the filled one being the one in use. The picture is the outline of its sound; at the right are the family of the sound and when it was heard. Under it are the fields E2 chooses: pitch, length, echo, shape, level and pan.
+
+![a voice: its sound's outline, what it was and when it was heard, and how it plays](screenshots/voice.png)
 
 **The grid**: eight rows, one per voice, sixteen steps. A press cycles
 a step (off, on, accent); hold one to give it a chance (always, half the
